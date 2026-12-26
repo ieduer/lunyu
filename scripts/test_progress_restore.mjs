@@ -321,13 +321,14 @@ test('a refocus while UC is still revoking cannot restore cached progress, inclu
     f.context.fetch = async () => { started(); return delayed; };
     const first = f.hydrate();
     await arrived;
-    assert.deepEqual(f.readIds(), ['7']);
+    assert.deepEqual(f.readIds(), []);
     f.run("holdReading('pending-logout')");
     await f.hydrate();
     release(Response.json({ items: [serverRow()] }));
     await first;
     assert.deepEqual(f.readIds(), []);
     assert.equal(f.run('signoutPending()'), 'pending-logout');
+    f.context.window.BdfzIdentity.api = async () => null;
     f.context.window.BdfzIdentity.getSession = async () => ({ authenticated: false });
     await f.hydrate();
     assert.equal(f.run('signoutPending()'), '');

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { onRequestPost } from "../functions/api/learning/complete.js";
+import { onRequest as readProgress } from "../functions/api/learning/progress.js";
 import { onRequestGet } from "../functions/api/learning/health.js";
 
 const manifest = JSON.parse(readFileSync(new URL("../data/learning-manifest.json", import.meta.url)));
@@ -218,4 +219,38 @@ const invalidManifestHealth = await onRequestGet({
 assert.equal(invalidManifestHealth.status, 503);
 assert.equal(invalidManifestRpcCalls, 0, "invalid local manifest must not activate the source");
 
+
+
+// Synthetic sessions. UC still authenticates first. Renewal is not a new login.
+let readerCalls = 0;
+let authenticated = true;
+globalThis.fetch = async (url, init) => {
+  assert.equal(init.redirect, "manual");
+  assert.equal(init.headers.Cookie.includes("unrelated"), false);
+  if (!authenticated) return Response.json({}, { status: 401 });
+  if (url.endsWith("/learning-operations?context=1")) return Response.json(readerContext);
+  assert.equal(url, "https://my.bdfz.net/api/progress?site=kz");
+  readerCalls++;
+  return Response.json({ items: [{siteKey: "kz", itemKey: "chapter-1", itemType: "chapter"}, {siteKey: "other"}] });
+};
+const load = (sid, iat, prior) => {
+  const encoded = Buffer.from(JSON.stringify({v: 2, sid, iat})).toString("base64url");
+  const headers = { Cookie: "unrelated=1; bdfz_uc_session=" + encoded + ".fixture", "X-KZ-Scope": scope };
+  if (prior) headers["X-KZ-Signout"] = prior;
+  return readProgress({request: new Request("https://kz.bdfz.net/api/learning/progress", {headers})});
+};
+const family = "c".repeat(64);
+const firstReader = await (await load(family, 1)).json();
+assert.match(firstReader.session, /^[a-f0-9]{64}$/);
+assert.notEqual(firstReader.session, family);
+assert.equal(firstReader.items.length, 1);
+assert.equal((await load(family, 2, firstReader.session)).status, 409);
+assert.equal((await load(family, 2, "bad")).status, 409);
+assert.equal(readerCalls, 1);
+const nextReader = await (await load("d".repeat(64), 3, firstReader.session)).json();
+assert.notEqual(firstReader.session, nextReader.session);
+assert.equal(nextReader.items.length, 1);
+authenticated = false;
+assert.equal((await load("e".repeat(64), 4, firstReader.session)).status, 409);
+assert.equal(readerCalls, 2);
 process.stdout.write("kz growth evidence function tests passed\n");

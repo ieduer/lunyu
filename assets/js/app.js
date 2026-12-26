@@ -94,11 +94,18 @@ function createOpaqueEventId(chapter) {
 // UC invalidates before its logout POST. A focus, reload or late read in
 // another tab must not rediscover that still-valid cookie during revocation.
 const SIGNOUT_KEY = 'kz-reading-signout';
+const SIGNOUT_COOKIE = '__Host-kz-reading-signout';
 let signoutHold = '';
 let signoutChannel;
+let lastReadingSession = '';
 
 function signoutPending() {
-    try { return localStorage.getItem(SIGNOUT_KEY) || signoutHold; } catch { return signoutHold; }
+    if (signoutHold) return signoutHold;
+    try {
+        const marker = document.cookie?.split('; ').find(row => row.startsWith(SIGNOUT_COOKIE + '='));
+        if (marker) return marker.slice(SIGNOUT_COOKIE.length + 1);
+    } catch {}
+    try { return localStorage.getItem(SIGNOUT_KEY) || ''; } catch { return ''; }
 }
 
 function holdReading(id) {
@@ -106,15 +113,21 @@ function holdReading(id) {
     forgetReader();
 }
 
+function releaseReading(id) {
+    if (signoutPending() !== id) return;
+    try {
+        if (localStorage.getItem(SIGNOUT_KEY) === id) localStorage.removeItem(SIGNOUT_KEY);
+    } catch {}
+    try { document.cookie = SIGNOUT_COOKIE + '=; Path=/; Max-Age=0; Secure; SameSite=Strict'; } catch {}
+    signoutHold = '';
+    signoutChannel?.postMessage({ cleared: id });
+}
+
 async function confirmSignout(id) {
     try {
         const session = await getIdentity().getSession();
-        if (session?.authenticated !== false || signoutPending() !== id) return;
-        try { localStorage.removeItem(SIGNOUT_KEY); } catch {}
-        signoutHold = '';
-        forgetReader();
-        signoutChannel?.postMessage({ cleared: id });
-    } catch { /* An unconfirmed logout remains hidden. */ }
+        if (session?.authenticated === false) releaseReading(id);
+    } catch { /* A verified, different session can also release the hold on return. */ }
 }
 
 function bindReadingSignout() {
@@ -131,8 +144,11 @@ function bindReadingSignout() {
         else if (signoutHold === event.oldValue) holdReading('');
     });
     window.addEventListener('bdfz:session-invalidated', () => {
-        const id = createOpaqueEventId(null);
+        // Persist only the comparison label and a unique notification ID.
+        // A host-only session cookie also survives reload when setItem is denied.
+        const id = (lastReadingSession || 'unknown') + '.' + createOpaqueEventId(null);
         holdReading(id);
+        try { document.cookie = SIGNOUT_COOKIE + '=' + id + '; Path=/; Secure; SameSite=Strict'; } catch {}
         try { localStorage.setItem(SIGNOUT_KEY, id); } catch {}
         signoutChannel?.postMessage({ pending: id });
         // The widget rerenders as guest after the POST. Confirm with UC before
@@ -1107,14 +1123,38 @@ function getInProgressChapters() {
 async function hydrateReadProgressFromIdentity() {
     forgetReader();
     const pending = signoutPending();
-    if (pending) return confirmSignout(pending);
     const revision = readerRevision;
     const identity = getIdentity();
     const evidence = window.KzLearningEvidence;
     if (!identity?.api || !evidence?.readerScope || document.hidden) return;
+    let payload;
     identifyingReader = (async () => {
         const scope = await evidence.readerScope(identity);
-        if (!scope || revision !== readerRevision || signoutPending()) return null;
+        if (revision !== readerRevision || signoutPending() !== pending) return null;
+        if (!scope) {
+            if (pending) await confirmSignout(pending);
+            return null;
+        }
+        const headers = { 'X-KZ-Scope': scope };
+        const previous = pending.split('.')[0];
+        if (pending) {
+            if (!/^[a-f0-9]{64}$/.test(previous)) return null;
+            headers['X-KZ-Signout'] = previous;
+        }
+        try {
+            const response = await fetch('/api/learning/progress', { headers, cache: 'no-store', redirect: 'error' });
+            if (revision !== readerRevision || [401, 403, 409].includes(response.status)) return null;
+            if (response.ok) payload = await response.json();
+        } catch { /* Verified same-reader local fallback only when there is no signout hold. */ }
+        if (revision !== readerRevision || await evidence.readerScope(identity) !== scope
+            || revision !== readerRevision || signoutPending() !== pending) return null;
+        const label = /^[a-f0-9]{64}$/.test(payload?.session) ? payload.session : '';
+        if (pending) {
+            if (!label || label === previous) return null;
+            releaseReading(pending);
+            if (signoutPending()) return null;
+        }
+        lastReadingSession = label || lastReadingSession;
         reader = { scope };
         updateProgressDisplay();
         updateChapterMenuReadStatus();
@@ -1124,17 +1164,6 @@ async function hydrateReadProgressFromIdentity() {
     const ticket = await identifyingReader;
     if (!ticket || reader !== ticket) return;
     try {
-        const response = await fetch('/api/learning/progress', {
-            headers: { 'X-KZ-Scope': ticket.scope }, cache: 'no-store', redirect: 'error',
-        });
-        if (reader !== ticket) return;
-        if ([401, 403, 409].includes(response.status)) return forgetReader();
-        if (!response.ok) return;
-        const payload = await response.json();
-        if (reader !== ticket) return;
-        const scope = await evidence.readerScope(identity);
-        if (reader !== ticket) return;
-        if (scope !== ticket.scope || signoutPending()) return forgetReader();
         const items = Array.isArray(payload?.items) ? payload.items : [];
         if (!items.length) return;
 
