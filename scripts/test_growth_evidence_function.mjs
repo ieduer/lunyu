@@ -250,12 +250,21 @@ assert.equal(readerCalls, 1);
 const nextReader = await (await load("d".repeat(64), 3, firstReader.session)).json();
 assert.notEqual(firstReader.session, nextReader.session);
 assert.equal(nextReader.items.length, 1);
-const binding = await readProgress({ request: new Request("https://kz.bdfz.net/api/learning/progress?binding=1", {
-  headers: { Cookie: "bdfz_uc_session=" + Buffer.from(JSON.stringify({v: 2, sid: family})).toString("base64url") + ".fixture", "X-KZ-Intent": "signout" },
+const nonce = crypto.randomUUID();
+const bind = (id) => readProgress({ request: new Request("https://kz.bdfz.net/api/learning/progress?binding=1", {
+  headers: { Cookie: "bdfz_uc_session=" + Buffer.from(JSON.stringify({v: 2, sid: family})).toString("base64url") + ".fixture",
+    "X-KZ-Intent": "signout", "X-KZ-Nonce": id },
 }) });
-assert.deepEqual(await binding.json(), { items: [], session: firstReader.session });
+assert.equal((await bind("bad; Path=/")).status, 400);
+const binding = await bind(nonce);
+assert.deepEqual(await binding.json(), { items: [] });
+assert.equal(binding.headers.get("set-cookie"),
+  "__Host-kz-reading-proof=" + nonce + "." + firstReader.session + "; Path=/; Secure; SameSite=Strict");
 assert.equal(readerCalls, 2);
 authenticated = false;
+const denied = await bind(crypto.randomUUID());
+assert.equal(denied.status, 401);
+assert.equal(denied.headers.has("set-cookie"), false);
 assert.equal((await load("e".repeat(64), 4, firstReader.session)).status, 409);
 assert.equal(readerCalls, 2);
 process.stdout.write("kz growth evidence function tests passed\n");

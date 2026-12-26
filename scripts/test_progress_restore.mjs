@@ -335,3 +335,31 @@ test('a refocus while UC is still revoking cannot restore cached progress, inclu
     assert.deepEqual(f.readIds(), []);
     f.readOnly();
 });
+
+test('a missing or stale snapshot holds even the local cache until guest or a verified new family', async () => {
+    const f = fixture({ saved: ['7'] });
+    const id = 'current', label = 'c'.repeat(64);
+    const proof = value => { f.context.document.cookie = '__Host-kz-reading-proof=' + value; };
+    f.run("holdReading('current')");
+    await f.hydrate();
+    proof('earlier.' + label);
+    await f.hydrate();
+    assert.equal(f.calls.api, 0);
+    assert.deepEqual(f.readIds(), []);
+    assert.equal(f.run('signoutPending()'), id);
+    proof(id + '.' + label);
+    const respond = session => {
+        f.context.fetch = async (_, { headers }) => {
+            assert.equal(headers['X-KZ-Signout'], label);
+            return Response.json({ items: [], session });
+        };
+    };
+    respond(label);
+    await f.hydrate();
+    assert.deepEqual(f.readIds(), []);
+    respond('d'.repeat(64));
+    await f.hydrate();
+    assert.deepEqual(f.readIds(), ['7']);
+    assert.equal(f.run('signoutPending()'), '');
+    f.readOnly();
+});

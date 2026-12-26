@@ -27,10 +27,17 @@ export async function onRequest({ request }) {
     // in-flight or failed history request. No progress rows are read here.
     if (new URL(request.url).search === "?binding=1") {
       if (request.headers.get("X-KZ-Intent") !== "signout") return result(403);
+      const nonce = request.headers.get("X-KZ-Nonce");
+      if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(nonce || "")) return result(400);
       const context = await readUC(cookie, "learning-operations?context=1");
       if (context?.schemaVersion !== "bdfz-learning-operation-v1"
           || !/^[a-f0-9]{64}$/.test(context.scope)) return result(401);
-      return result(200, [], await sessionLabel(cookie));
+      // Separate from the hold itself: a late answer cannot recreate a cleared
+      // hold or authorize recovery for another logout. No account data here.
+      const response = result(200);
+      const proof = nonce + "." + await sessionLabel(cookie);
+      response.headers.set("Set-Cookie", "__Host-kz-reading-proof=" + proof + "; Path=/; Secure; SameSite=Strict");
+      return response;
     }
     if (!await matchesReader(request, cookie)) return result(409);
     const session = await sessionLabel(cookie);

@@ -97,17 +97,26 @@ const SIGNOUT_KEY = 'kz-reading-signout';
 const SIGNOUT_COOKIE = '__Host-kz-reading-signout';
 let signoutHold = '';
 let signoutChannel;
-// Never borrow a label from an earlier account, a prior chapter read or a failed GET.
-let signingOut = false;
-let outgoingSession = '';
+const SIGNOUT_PROOF = '__Host-kz-reading-proof';
+
+function readingCookie(name) {
+    try {
+        const marker = document.cookie?.split('; ').find(row => row.startsWith(name + '='));
+        if (marker) return marker.slice(name.length + 1);
+    } catch {}
+    return '';
+}
 
 function signoutPending() {
+    const id = readingCookie(SIGNOUT_COOKIE);
+    if (id) return id;
     if (signoutHold) return signoutHold;
-    try {
-        const marker = document.cookie?.split('; ').find(row => row.startsWith(SIGNOUT_COOKIE + '='));
-        if (marker) return marker.slice(SIGNOUT_COOKIE.length + 1);
-    } catch {}
     try { return localStorage.getItem(SIGNOUT_KEY) || ''; } catch { return ''; }
+}
+
+function outgoingLabel(id) {
+    const [nonce, label] = readingCookie(SIGNOUT_PROOF).split('.');
+    return id && nonce === id && /^[a-f0-9]{64}$/.test(label) ? label : '';
 }
 
 function holdReading(id) {
@@ -120,7 +129,10 @@ function releaseReading(id) {
     try {
         if (localStorage.getItem(SIGNOUT_KEY) === id) localStorage.removeItem(SIGNOUT_KEY);
     } catch {}
-    try { document.cookie = SIGNOUT_COOKIE + '=; Path=/; Max-Age=0; Secure; SameSite=Strict'; } catch {}
+    try {
+        if (outgoingLabel(id)) document.cookie = SIGNOUT_PROOF + '=; Path=/; Max-Age=0; Secure; SameSite=Strict';
+        if (readingCookie(SIGNOUT_COOKIE) === id) document.cookie = SIGNOUT_COOKIE + '=; Path=/; Max-Age=0; Secure; SameSite=Strict';
+    } catch {}
     signoutHold = '';
     signoutChannel?.postMessage({ cleared: id });
 }
@@ -132,43 +144,20 @@ async function confirmSignout(id) {
     } catch { /* A verified, different session can also release the hold on return. */ }
 }
 
-// The UC widget signals invalidation before its POST. Take a separate
-// same-cookie snapshot at the user's click, before dispatching that POST.
-// Never wait for chapter history. Even an unavailable probe must let UC log out.
-function bindLogoutButton(panel) {
-    if (!panel) return;
-    let forwarding = false;
-    panel.addEventListener('click', async event => {
-        const button = event.target.closest?.('[data-auth-action="logout"]');
-        if (!button || forwarding) return;
-        event.stopImmediatePropagation();
-        event.preventDefault();
-        if (signingOut) return;
-        signingOut = true;
-        forgetReader();
-        outgoingSession = '';
-        try {
-            const response = await fetch('/api/learning/progress?binding=1', {
-                headers: { 'X-KZ-Intent': 'signout' }, cache: 'no-store', redirect: 'error',
-                signal: AbortSignal.timeout(4000),
-            });
-            const proof = response.ok ? await response.json() : null;
-            if (/^[a-f0-9]{64}$/.test(proof?.session)) outgoingSession = proof.session;
-        } catch { /* UC must still receive the user's logout. */ }
-        try {
-            forwarding = true;
-            // The SDK can rerender while the snapshot is pending.
-            (panel.querySelector('[data-auth-action="logout"]') || button).click();
-        } finally {
-            forwarding = false;
-            signingOut = false;
-            outgoingSession = '';
-        }
-    }, true);
+// UC owns the original click and logout POST. Never wait for this optional
+// snapshot. The response can bind this exact hold even if the page closes.
+// A missing answer leaves the hold in place until UC confirms guest status.
+async function snapshotSignout(id) {
+    try {
+        await fetch('/api/learning/progress?binding=1', {
+            headers: { 'X-KZ-Intent': 'signout', 'X-KZ-Nonce': id },
+            cache: 'no-store', redirect: 'error', keepalive: true,
+            signal: AbortSignal.timeout(4000),
+        });
+    } catch { /* No prior session may stand in for this one. */ }
 }
 
 function bindReadingSignout() {
-    bindLogoutButton(getIdentity()?.ensureWidget?.()?.panel);
     try {
         signoutChannel = new BroadcastChannel(SIGNOUT_KEY);
         signoutChannel.onmessage = ({ data }) => {
@@ -182,13 +171,14 @@ function bindReadingSignout() {
         else if (signoutHold === event.oldValue) holdReading('');
     });
     window.addEventListener('bdfz:session-invalidated', () => {
-        // Persist only the comparison label and a unique notification ID.
+        // Hide on every tab before returning control to the native logout.
         // A host-only session cookie also survives reload when setItem is denied.
-        const id = (outgoingSession || 'unconfirmed') + '.' + createOpaqueEventId(null);
+        const id = window.crypto.randomUUID();
         holdReading(id);
         try { document.cookie = SIGNOUT_COOKIE + '=' + id + '; Path=/; Secure; SameSite=Strict'; } catch {}
         try { localStorage.setItem(SIGNOUT_KEY, id); } catch {}
         signoutChannel?.postMessage({ pending: id });
+        void snapshotSignout(id);
         // The widget rerenders as guest after the POST. Confirm with UC before
         // releasing the hold, even if the widget appeared to log out on error.
         const panel = getIdentity()?.ensureWidget?.()?.panel;
@@ -1164,7 +1154,7 @@ async function hydrateReadProgressFromIdentity() {
     const revision = readerRevision;
     const identity = getIdentity();
     const evidence = window.KzLearningEvidence;
-    if (signingOut || !identity?.api || !evidence?.readerScope || document.hidden) return;
+    if (!identity?.api || !evidence?.readerScope || document.hidden) return;
     let payload;
     identifyingReader = (async () => {
         const scope = await evidence.readerScope(identity);
@@ -1174,9 +1164,9 @@ async function hydrateReadProgressFromIdentity() {
             return null;
         }
         const headers = { 'X-KZ-Scope': scope };
-        const previous = pending.split('.')[0];
+        const previous = outgoingLabel(pending);
         if (pending) {
-            if (!/^[a-f0-9]{64}$/.test(previous)) return null;
+            if (!previous) return null;
             headers['X-KZ-Signout'] = previous;
         }
         try {
