@@ -1,3 +1,11 @@
+## 2026-12-26T08:00:17.425376Z · Account-specific reading progress and pending chapter completion
+
+Chapter markers and manual retries belong to the verified UC reader. Legacy and anonymous bytes remain on the device without automatic adoption. Reopening or reconnecting does not resend old SDK completions. The shared content ledger, 541 original IDs, 512 displayed entries and completion criteria are unchanged.
+
+The same demo account returned matching chapter rows on initial open, reopen and return. The title and menu were checked at 390 and 1200 CSS pixels, including the older page at logout. The UC logout succeeded and both pages confirmed guest status. The concurrent optional comparison request returned 401. No authorization was inferred from that response. Account switching, interrupted confirmation, local storage refusal, rate limiting and completion were exercised only with synthetic data. No live study write or scoring test. Cumulative login/logout allowance exhausted.
+
+Accepted bbeaea64 on Pages 651f556f-deb5-4e87-8b64-f8785343a8eb at 2026-12-26T08:00:17.425376Z UTC. [Public note](https://status.bdfz.net/?update=20261226-kz-reading&revision=1#updates). Local evidence /Users/ylsuen/CF/_meta/reports/private/evo27-kz-20261226/REPORT.md. Rollback to Pages 703dd696-0855-411a-b672-415c2fdadb60 (0b1fcf59) preserves forward data. It also reintroduces the previous shared-device risk. Keep all stored history.
+
 ## 2026-11-21 accepted: nine edition corrections in the shared corpus
 
 - Source `0b1fcf5` on `main`, Pages deployment `703dd696-0855-411a-b672-415c2fdadb60`, effective 2026-11-21T04:45:16Z through the guarded native Git build; rollback Pages `63a8a6de` (source `69ed09e`), learning data unaffected either way.
