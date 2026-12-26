@@ -10,10 +10,20 @@ const item = manifest.items[0];
 const success = { ok: true, sourceSiteKey: 'kz', resourceKey: item.resourceKey, manifestVersion: manifest.manifestVersion, recorded: true };
 const evidenceSource = readFileSync(new URL('../assets/js/learning-evidence.js', import.meta.url), 'utf8');
 const appSource = readFileSync(new URL('../assets/js/app.js', import.meta.url), 'utf8');
+const scope = 'a'.repeat(64);
+const readerContext = { schemaVersion: 'bdfz-learning-operation-v1', scope };
+const session = { authenticated: true, user: { slug: 'fixture' } };
+globalThis.fetch = async (url, init) => {
+  assert.equal(init.redirect, 'manual');
+  assert.equal(init.headers.Cookie, 'bdfz_uc_session=fixture');
+  if (url === 'https://my.bdfz.net/api/session') return Response.json(session);
+  assert.equal(url, 'https://my.bdfz.net/api/learning-operations?context=1');
+  return Response.json(readerContext);
+};
 function request() {
   return new Request('https://kz.bdfz.net/api/learning/complete', {
-    method: 'POST', headers: { Origin: 'https://kz.bdfz.net', Cookie: 'bdfz_uc_session=fixture', 'content-type': 'application/json' },
-    body: JSON.stringify({ resourceKey: item.resourceKey, manifestVersion: manifest.manifestVersion, eventNonce: 'kz-rate-fixture-0001', completionKind: 'annotation_revealed' }),
+    method: 'POST', headers: { Origin: 'https://kz.bdfz.net', Cookie: 'bdfz_uc_session=fixture', 'X-KZ-Scope': scope, 'content-type': 'application/json' },
+    body: JSON.stringify({ resourceKey: item.resourceKey, manifestVersion: manifest.manifestVersion, eventNonce: 'kz-rate-fixture-0001', expectedOwner: 'fixture', completionKind: 'annotation_revealed' }),
   });
 }
 async function endpoint(impl) {
@@ -65,15 +75,20 @@ function browser(storage = new Map(), clock = { now: 1000000 }) {
       removeItem: key => storage.delete(key),
     },
     BdfzIdentity: {
-      getSession: async () => ({ authenticated: true, user: { id: 1 } }),
-      syncProgress: async value => { projections.push(['progress', value]); },
-      recordEvent: async value => { projections.push(['event', value]); },
+      getSession: async () => session,
+      api: async (path, init) => {
+        if (path === '/api/learning-operations?context=1') return readerContext;
+        assert.equal(init.method, 'PUT');
+        assert.equal(init.body.expectedOwner, 'fixture');
+        projections.push([path, init.body]);
+      },
     },
   };
   const context = {
     learningContext: () => ({sessionKey:'synthetic-session'}),
     captureLearningOperation: () => ({operation:{operationId:'synthetic-capture-0001'},saved:Promise.resolve({ok:true})}),
     showLearningRecordState: () => {},
+    clearTimeout() {}, updateProgressDisplay() {}, updateChapterMenuReadStatus() {},
     window, Date: class extends Date { static now() { return clock.now; } },
     fetch: async (_url, init) => { sourceCalls.push(JSON.parse(init.body)); return nextResponse(); },
     setTimeout: (callback, delay) => { timers.push({ callback, delay }); },
@@ -87,7 +102,7 @@ function browser(storage = new Map(), clock = { now: 1000000 }) {
   };
   vm.createContext(context);
   vm.runInContext(evidenceSource, context);
-  vm.runInContext(appSource.slice(0, appSource.indexOf('async function trackDialogue')) + '\nglobalThis.api={syncCompletedChapter,showCompletionRetry,restoreCompletionRetry};learningManifest=globalThis.fixtureManifest;messagesEl={appendChild(){}};', Object.assign(context, { fixtureManifest: manifest }));
+  vm.runInContext(appSource.slice(0, appSource.indexOf('async function trackDialogue')) + '\nglobalThis.api={syncCompletedChapter,showCompletionRetry,restoreCompletionRetry};let inProgressChapterCache=[];reader={scope:"a".repeat(64)};learningManifest=globalThis.fixtureManifest;messagesEl={appendChild(){}};', Object.assign(context, { fixtureManifest: manifest }));
   return { ...context.api, window, sourceCalls, projections, timers, buttons, marked, messages, clock, storage, respond: fn => { nextResponse = fn; } };
 }
 const minuteResponse = () => new Response(JSON.stringify({ ok: false, error: '稍後重試', errorCode: 'RATE_LIMIT_MINUTE', retryAfterSeconds: 60 }), { status: 429 });
@@ -153,10 +168,14 @@ test('a daily limit and partial projection retain the pending event without auto
   assert.equal(day.projections.length, 0);
   assert.equal(day.timers.length, 0);
   const partial = browser();
-  partial.window.BdfzIdentity.recordEvent = async () => { throw new Error('projection unavailable'); };
+  const normal = partial.window.BdfzIdentity.api;
+  partial.window.BdfzIdentity.api = async (path, options) => {
+    if (path === '/api/data-records') throw new Error('projection unavailable');
+    return normal(path, options);
+  };
   assert.equal((await partial.syncCompletedChapter(chapter)).status, 'partial');
   assert.equal(partial.storage.size, 1);
-  partial.window.BdfzIdentity.recordEvent = async value => { partial.projections.push(['event', value]); };
+  partial.window.BdfzIdentity.api = normal;
   assert.equal((await partial.syncCompletedChapter(chapter)).status, 'synced');
   assert.equal(partial.sourceCalls[0].eventNonce, partial.sourceCalls[1].eventNonce);
   assert.equal(partial.storage.size, 0);
@@ -167,7 +186,29 @@ test('anonymous interaction creates no recoverable completion and malformed pend
   b.restoreCompletionRetry(chapter);
   assert.equal(b.buttons.length, 0);
   b.window.BdfzIdentity.getSession = async () => ({ authenticated: false });
+  b.window.BdfzIdentity.api = async () => null;
   assert.equal((await b.syncCompletedChapter(chapter)).status, 'skipped');
   assert.equal(b.sourceCalls.length, 0);
-  assert.equal(b.storage.size, 0);
+  assert.equal(b.storage.size, 1);
+  assert.equal([...b.storage.keys()][0].startsWith('lunyu_pending_completion_v1:'), true);
+});
+
+test('an in-flight completion and its late 429 cannot be replayed on refocus or used by another reader', async () => {
+  const b = browser();
+  let release;
+  let arrived;
+  const started = new Promise(resolve => { arrived = resolve; });
+  b.respond(() => new Promise(resolve => { release = resolve; arrived(); }));
+  const prior = b.syncCompletedChapter(chapter);
+  await started;
+  assert.equal((await b.syncCompletedChapter(chapter)).status, 'skipped');
+  b.window.BdfzIdentity.api = async () => ({ ...readerContext, scope: 'b'.repeat(64) });
+  release(minuteResponse());
+  assert.equal((await prior).status, 'skipped');
+  assert.equal(b.sourceCalls.length, 1);
+  assert.equal(b.projections.length, 0);
+  const same = browser(b.storage, b.clock);
+  same.restoreCompletionRetry(chapter);
+  assert.equal(same.buttons[0].disabled, true);
+  assert.equal(same.sourceCalls.length, 0);
 });

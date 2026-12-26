@@ -19,6 +19,42 @@ let learningManifest = null;
 let hydratedReadProgressCache = [];
 let displayCatalogue = null;
 const pendingCompletionAttempts = new Map();
+const activeCompletions = new Set();
+// Each successful identification creates a new ticket, even on A → B → A.
+let reader = null;
+let readerRevision = 0;
+let identifyingReader = null;
+let retryButton = null;
+let retryTimer = null;
+const readingNotices = new Set();
+
+function clearReadingNotices() {
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = null;
+    retryButton?.remove();
+    retryButton = null;
+    for (const node of readingNotices) node?.remove?.();
+    readingNotices.clear();
+}
+
+function readingNotice(message) {
+    readingNotices.add(addMessage(message, 'system'));
+}
+
+function forgetReader() {
+    readerRevision++;
+    reader = null;
+    identifyingReader = null;
+    hydratedReadProgressCache = [];
+    inProgressChapterCache = [];
+    clearReadingNotices();
+    updateProgressDisplay();
+    updateChapterMenuReadStatus();
+}
+
+function progressKey() {
+    return `${STORAGE_KEYS.READ_PROGRESS}:${reader.scope}`;
+}
 
 // ----- DOM 元素引用 -----
 let chapterMenuEl, messagesEl, inputAreaEl, userInputAreaEl, userInputEl,
@@ -29,7 +65,7 @@ let chapterMenuEl, messagesEl, inputAreaEl, userInputAreaEl, userInputEl,
 const animals = ['🐶', '🐱', '🐷', '🦊', '🐻', '🐨', '🐼', '🐰', '🐯', '🦁', '🐬', '🐳', '🦉', '🦋'];
 const SITE_KEY = 'kz';
 const STORAGE_KEYS = {
-    READ_PROGRESS: 'lunyu_learning_completed_v1',
+    READ_PROGRESS: 'lunyu_learning_completed_v2',
     BOOKMARKS: 'lunyu_bookmarks',
     DARK_MODE: 'darkMode'
 };
@@ -55,8 +91,8 @@ function createOpaqueEventId(chapter) {
         || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function pendingCompletion(chapter) {
-    const key = `lunyu_pending_completion_v1:${learningManifest.manifestVersion}:${chapter.id}`;
+function pendingCompletion(chapter, ticket = reader) {
+    const key = `lunyu_pending_completion_v2:${ticket.scope}:${learningManifest.manifestVersion}:${chapter.id}`;
     let pending = pendingCompletionAttempts.get(key);
     if (!pending) {
         try {
@@ -72,11 +108,24 @@ function pendingCompletion(chapter) {
 async function syncCompletedChapter(chapter) {
     if (!chapter || !learningManifest || !window.KzLearningEvidence?.syncChapterCompletion) return null;
     if (!window.KzLearningEvidence.manifestItem(learningManifest, chapter)) return null;
-    const recordContext = { ...learningContext(), chapterId: chapter.id, chapterTitle: chapter.title };
+    const revision = readerRevision;
+    const ticket = reader || await identifyingReader;
+    const skipped = { status: 'skipped', reason: 'reader-changed' };
+    const isCurrent = () => ticket && reader === ticket && readerRevision === revision;
+    if (!isCurrent()) return skipped;
+    const scope = await window.KzLearningEvidence.readerScope(getIdentity());
+    if (!isCurrent()) return skipped;
+    if (scope !== ticket.scope) {
+        forgetReader();
+        return skipped;
+    }
+    const recordContext = { ...learningContext(), captureScope: ticket.scope, chapterId: chapter.id, chapterTitle: chapter.title };
     const capture = captureLearningOperation('completion.sync.request', { chapterId: chapter.id }, { actor:'system', status:'pending', contentOrigin:'completion_sync' }, recordContext);
     if (capture) await capture.saved;
-    const attempt = pendingCompletion(chapter);
+    if (!isCurrent()) return skipped;
+    const attempt = pendingCompletion(chapter, ticket);
     const key = attempt.key;
+    if (activeCompletions.has(key)) return skipped;
     let pending = attempt.pending;
     pending ||= { eventId: createOpaqueEventId(chapter), notBefore: 0 };
     const save = () => {
@@ -90,57 +139,84 @@ async function syncCompletedChapter(chapter) {
         error.retryAfterSeconds = Math.ceil((pending.notBefore - Date.now()) / 1000);
         throw error;
     }
+    activeCompletions.add(key);
     try {
         const result = await window.KzLearningEvidence.syncChapterCompletion({
             identity: getIdentity(),
             manifest: learningManifest,
             chapter,
             eventId: pending.eventId,
+            scope: ticket.scope,
+            isCurrent,
             sourceUrl: `${window.location.origin}${window.location.pathname}`,
         });
-        if (result?.status === 'synced' || result?.status === 'skipped') {
+        if (!isCurrent()) return skipped;
+        if (result?.status === 'skipped') {
+            forgetReader();
+            return skipped;
+        }
+        if (result?.status === 'synced') {
             pendingCompletionAttempts.delete(key);
             try { window.sessionStorage.removeItem(key); } catch {}
         }
         const completionResult = captureLearningOperation('completion.sync.result', { syncStatus: result?.status || 'unknown' }, { actor:'system', status:result?.status === 'synced' ? 'succeeded' : 'partial', parentOperationId:capture?.operation.operationId || '', contentOrigin:'completion_sync' }, recordContext);
         if (completionResult) await completionResult.saved.catch(() => showLearningRecordState({status:'storage_error'}));
-        return result;
+        return isCurrent() ? result : skipped;
     } catch (error) {
-        captureLearningOperation('completion.sync.failure', { httpStatus:error?.status || null, errorClass:error?.name || 'Error' }, { actor:'system', status:'failed', parentOperationId:capture?.operation.operationId || '', contentOrigin:'completion_sync' }, recordContext);
+        // A late rate limit still belongs to the initiating nonce, never the current reader.
         if (error?.status === 429 && Number.isFinite(error.retryAfterSeconds)) {
             pending.notBefore = Date.now() + Math.min(86400, Math.max(1, error.retryAfterSeconds)) * 1000;
             save();
         }
+        if (!isCurrent()) return skipped;
+        if ([401, 403, 409].includes(error?.status)
+            || await window.KzLearningEvidence.readerScope(getIdentity()) !== ticket.scope) {
+            if (isCurrent()) forgetReader();
+            return skipped;
+        }
+        if (!isCurrent()) return skipped;
+        captureLearningOperation('completion.sync.failure', { httpStatus:error?.status || null, errorClass:error?.name || 'Error' }, { actor:'system', status:'failed', parentOperationId:capture?.operation.operationId || '', contentOrigin:'completion_sync' }, recordContext);
         throw error;
+    } finally {
+        activeCompletions.delete(key);
+        if (!isCurrent() && reader?.scope === ticket.scope && currentAnalect === chapter) {
+            restoreCompletionRetry(chapter);
+        }
     }
 }
 
 function showCompletionRetry(chapter, error) {
-    addMessage(`${chapter.title}：${error?.status === 429 ? error.message : '閱讀進度暫未同步，請重試。'}`, 'system');
-    const button = document.createElement('button');
+    const ticket = reader;
+    if (!ticket || (currentAnalect && currentAnalect !== chapter)) return;
+    clearReadingNotices();
+    readingNotice(`${chapter.title}：${error?.status === 429 ? error.message : '閱讀進度暫未同步，請重試。'}`);
+    const button = retryButton = document.createElement('button');
     button.type = 'button';
     button.textContent = '重試同步';
     const delay = error?.status === 429 ? Math.min(86400, Math.max(1, error.retryAfterSeconds || 60)) * 1000 : 0;
     button.disabled = delay > 0;
-    if (delay) setTimeout(() => { button.disabled = false; }, delay);
+    const active = () => ticket === reader && button === retryButton;
+    if (delay) retryTimer = setTimeout(() => { if (active()) button.disabled = false; }, delay);
     button.addEventListener('click', async () => {
+        if (!active() || button.disabled) return;
         button.disabled = true;
         try {
             const result = await syncCompletedChapter(chapter);
+            if (!active()) return;
             if (result?.status === 'synced') {
                 markAsRead(chapter.id);
-                button.remove();
-                addMessage('本章閱讀進度已保存。', 'system');
+                clearReadingNotices();
+                readingNotice('本章閱讀進度已保存。');
             } else if (result?.status === 'partial') {
                 markAsRead(chapter.id);
                 button.disabled = false;
-                addMessage('閱讀完成已保存，用戶中心尚未同步完成，請重試。', 'system');
+                readingNotice('閱讀完成已保存，用戶中心尚未同步完成，請重試。');
             } else {
                 button.disabled = false;
                 addMessage('請先登入，再重試同步。', 'system');
             }
         } catch (retryError) {
-            button.remove();
+            if (!active()) return;
             showCompletionRetry(chapter, retryError);
         }
     });
@@ -148,9 +224,10 @@ function showCompletionRetry(chapter, error) {
 }
 
 function restoreCompletionRetry(chapter) {
+    if (!reader || !chapter) return;
     if (!learningManifest || !window.KzLearningEvidence?.manifestItem(learningManifest, chapter)) return;
-    const { pending } = pendingCompletion(chapter);
-    if (!pending) return;
+    const { key, pending } = pendingCompletion(chapter);
+    if (!pending || activeCompletions.has(key)) return;
     const seconds = Math.ceil((pending.notBefore - Date.now()) / 1000);
     showCompletionRetry(chapter, seconds > 0
         ? { status: 429, retryAfterSeconds: seconds, message: '閱讀進度暫未同步，請稍後重試。' }
@@ -272,6 +349,23 @@ async function syncConversationArchive(reason = 'update') {
 /* ========== 初始化 ========== */
 document.addEventListener("DOMContentLoaded", () => {
     mountIdentity();
+    const refresh = () => {
+        if (learningManifest && !document.hidden) void hydrateReadProgressFromIdentity();
+    };
+    // Notify other open KZ tabs before the shared widget starts logout. No identity leaves the tab.
+    let signout;
+    try {
+        signout = new BroadcastChannel('kz-reading-signout');
+        signout.onmessage = forgetReader;
+    } catch {}
+    window.addEventListener('bdfz:session-invalidated', () => {
+        forgetReader();
+        signout?.postMessage('clear');
+    });
+    window.addEventListener('pagehide', forgetReader);
+    window.addEventListener('pageshow', event => { if (event.persisted) refresh(); });
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', () => document.hidden ? forgetReader() : refresh());
     resetConversationSession();
     applyDarkModePreference();
     initializeDOMElements();
@@ -501,6 +595,7 @@ function displayChapter(id) {
         addMessage(`錯誤：找不到 ID 為 ${id} 的章節。`, 'system', true);
         return;
     }
+    clearReadingNotices();
     currentAnalect = chapter;
 
     resetInteractionState(); // Clear messages, history, reset button states
@@ -776,13 +871,16 @@ function handleYangAnnotationClick() {
     addMessage(`**注釋**\n${annotations}`, 'confucius', false, { contentOrigin:'source_text', action:'annotations.reveal' });
 
     // 顯式查看譯文與注釋才是本產品的學習完成動作；選章、導航與自動隨機展示均不計完成。
+    clearReadingNotices();
+    const revision = readerRevision;
     const revealedChapter = currentAnalect;
     syncCompletedChapter(revealedChapter)
         .then((result) => {
+            if (revision !== readerRevision) return;
             if (result?.status === 'synced' || result?.status === 'partial') markAsRead(revealedChapter.id);
             if (result?.status === 'partial') showCompletionRetry(revealedChapter, null);
         })
-        .catch((error) => showCompletionRetry(revealedChapter, error));
+        .catch((error) => { if (revision === readerRevision) showCompletionRetry(revealedChapter, error); });
 
     // 2. ADD specific loading message
     addMessage("AI 正在和你一起分析這則內容⋯耐個心吧 🐶⋯", 'loading');
@@ -878,8 +976,9 @@ function applyDarkModePreference() {
 
 // 獲取已讀章節列表
 function getReadProgress() {
+    if (!reader) return [];
     try {
-        const progress = localStorage.getItem(STORAGE_KEYS.READ_PROGRESS);
+        const progress = localStorage.getItem(progressKey());
         const parsed = progress ? JSON.parse(progress) : [];
         const localIds = Array.isArray(parsed) ? parsed.map(id => String(id)) : [];
         return Array.from(new Set([...localIds, ...hydratedReadProgressCache]));
@@ -891,12 +990,14 @@ function getReadProgress() {
 
 // 標記章節為已讀
 function markAsRead(chapterId) {
+    if (!reader) return;
     try {
         const progress = getReadProgress();
         const normalizedId = String(chapterId);
         if (!progress.includes(normalizedId)) {
             progress.push(normalizedId);
-            localStorage.setItem(STORAGE_KEYS.READ_PROGRESS, JSON.stringify(progress));
+            hydratedReadProgressCache = progress;
+            try { localStorage.setItem(progressKey(), JSON.stringify(progress)); } catch {}
             updateProgressDisplay();
             updateChapterMenuReadStatus();
         }
@@ -954,16 +1055,38 @@ function getInProgressChapters() {
     return inProgressChapterCache.slice();
 }
 
-// 從 BdfzIdentity（用戶系統）拉取已同步的閱讀進度，
-// 與本地 localStorage 合併。server 是權威 source，本地作為離線 fallback。
-// 不會破壞原有 syncProgress 寫入鏈路；僅額外做一次 GET 讀取。
+// Never adopt unowned v1 history or retries. The UC scope is opaque and stable across logins.
 async function hydrateReadProgressFromIdentity() {
-    const identity = await getAuthenticatedIdentity();
-    if (!identity || typeof identity.api !== 'function') return;
+    forgetReader();
+    const revision = readerRevision;
+    const identity = getIdentity();
+    const evidence = window.KzLearningEvidence;
+    if (!identity?.api || !evidence?.readerScope || document.hidden) return;
+    identifyingReader = (async () => {
+        const scope = await evidence.readerScope(identity);
+        if (!scope || revision !== readerRevision) return null;
+        reader = { scope };
+        updateProgressDisplay();
+        updateChapterMenuReadStatus();
+        restoreCompletionRetry(currentAnalect);
+        return reader;
+    })();
+    const ticket = await identifyingReader;
+    if (!ticket || reader !== ticket) return;
     try {
-        const payload = await identity.api(`/api/progress?site=${encodeURIComponent(SITE_KEY)}`);
+        const response = await fetch('/api/learning/progress', {
+            headers: { 'X-KZ-Scope': ticket.scope }, cache: 'no-store', redirect: 'error',
+        });
+        if (reader !== ticket) return;
+        if ([401, 403, 409].includes(response.status)) return forgetReader();
+        if (!response.ok) return;
+        const payload = await response.json();
+        if (reader !== ticket) return;
+        const scope = await evidence.readerScope(identity);
+        if (reader !== ticket) return;
+        if (scope !== ticket.scope) return forgetReader();
         const items = Array.isArray(payload?.items) ? payload.items : [];
-        if (!items.length) { updateChapterMenuReadStatus(); return; }
+        if (!items.length) return;
 
         const localDone = new Set(getReadProgress());
         const serverDone = [];
@@ -995,7 +1118,7 @@ async function hydrateReadProgressFromIdentity() {
         hydratedReadProgressCache = Array.from(new Set(serverDone));
         const merged = Array.from(new Set([...localDone, ...serverDone]));
         try {
-            localStorage.setItem(STORAGE_KEYS.READ_PROGRESS, JSON.stringify(merged));
+            localStorage.setItem(progressKey(), JSON.stringify(merged));
         } catch (e) { /* quota or private mode */ }
 
         inProgressChapterCache = serverInProgress.filter(id => !merged.includes(id));
@@ -1003,9 +1126,7 @@ async function hydrateReadProgressFromIdentity() {
         updateProgressDisplay();
         updateChapterMenuReadStatus();
     } catch (e) {
-        // 未登入 / 離線 / API 異常都靜默降級到本地模式
-        console.debug('[lunyu] hydrateReadProgressFromIdentity skipped:', e?.message || e);
-        updateChapterMenuReadStatus();
+        // A failed progress read leaves only the already verified reader's history.
     }
 }
 

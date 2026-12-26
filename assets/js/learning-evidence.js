@@ -73,16 +73,27 @@
         return session?.authenticated === true && session?.user ? identity : null;
     }
 
-    async function recordSourceCompletion(manifest, chapter, eventId) {
+    async function readerScope(identity) {
+        try {
+            const data = await identity.api('/api/learning-operations?context=1');
+            if (data?.schemaVersion === 'bdfz-learning-operation-v1'
+                && typeof data.scope === 'string' && /^[a-f0-9]{64}$/.test(data.scope)) return data.scope;
+        } catch {}
+        return null;
+    }
+
+    async function recordSourceCompletion(manifest, chapter, eventId, scope, expectedOwner) {
         const item = manifestItem(manifest, chapter);
         if (!item || !eventId) return { ok: false, reason: 'manifest-mismatch' };
         const response = await fetch('/api/learning/complete', {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: { 'content-type': 'application/json', 'X-KZ-Scope': scope },
+            redirect: 'error',
             body: JSON.stringify({
                 resourceKey: item.resourceKey,
                 manifestVersion: manifest.manifestVersion,
                 eventNonce: String(eventId),
+                expectedOwner,
                 completionKind: COMPLETION_KIND,
             }),
         });
@@ -111,19 +122,30 @@
         chapter,
         eventId,
         sourceUrl,
+        scope,
+        isCurrent,
         sourceCompletionImpl = recordSourceCompletion,
     }) {
-        const authenticated = await authenticatedIdentity(identity);
-        if (!authenticated) return { status: 'skipped', reason: 'anonymous' };
+        const session = await identity?.getSession?.().catch(() => null);
+        const expectedOwner = session?.authenticated === true && session.user?.slug;
+        if (!expectedOwner) return { status: 'skipped', reason: 'anonymous' };
+        const current = async () => scope && isCurrent() && await readerScope(identity) === scope && isCurrent();
+        if (!await current()) return { status: 'skipped', reason: 'reader-changed' };
         const progress = buildProgress(manifest, chapter);
         const event = buildEvent(manifest, chapter, eventId, sourceUrl);
         if (!progress || !event) return { status: 'skipped', reason: 'manifest-mismatch' };
 
-        const sourceReceipt = await sourceCompletionImpl(manifest, chapter, eventId);
+        const sourceReceipt = await sourceCompletionImpl(manifest, chapter, eventId, scope, expectedOwner);
+        if (!await current()) return { status: 'skipped', reason: 'reader-changed' };
+        // SDK convenience writers drop expectedOwner. Use the guarded UC PUTs
+        // directly and keep only the explicitly retriable, scoped KZ nonce.
+        const meta = { ...progress.meta, progressPercent: progress.progressPercent, syncVersion: 2,
+            clientUpdatedAt: new Date().toISOString(), clientMutationId: identity.createSessionKey?.('progress-mutation') };
         const [progressResult, eventResult] = await Promise.allSettled([
-            authenticated.syncProgress(progress),
-            authenticated.recordEvent(event),
+            identity.api('/api/progress', { method: 'PUT', body: { ...progress, completed: true, meta, expectedOwner } }),
+            identity.api('/api/data-records', { method: 'PUT', body: { ...event, recordKind: 'event', expectedOwner } }),
         ]);
+        if (!await current()) return { status: 'skipped', reason: 'reader-changed' };
         return {
             status: progressResult.status === 'fulfilled' && eventResult.status === 'fulfilled' ? 'synced' : 'partial',
             resourceKey: progress.itemKey,
@@ -140,6 +162,7 @@
         buildProgress,
         buildEvent,
         authenticatedIdentity,
+        readerScope,
         recordSourceCompletion,
         syncChapterCompletion,
     });

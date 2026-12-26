@@ -1,3 +1,5 @@
+import { matchesReader, readUC, sessionCookie } from "../../_shared/kz-reader.js";
+
 const SITE_KEY = "kz";
 const COMPLETION_KIND = "annotation_revealed";
 
@@ -31,11 +33,6 @@ function text(value, max = 220) {
 function sameOrigin(request) {
   const origin = request.headers.get("Origin");
   return origin === new URL(request.url).origin;
-}
-
-function sessionCookie(request) {
-  const cookie = request.headers.get("Cookie") || "";
-  return /(?:^|;\s*)bdfz_uc_session=[^;]+/.test(cookie) ? cookie.slice(0, 4096) : "";
 }
 
 async function manifestFor(env, request) {
@@ -80,6 +77,17 @@ export async function onRequestPost(context) {
       || item.itemType !== "chapter"
       || item.resourceKey !== `chapter-${item.chapterId}`) {
       return json({ error: "resource absent from manifest" }, 404);
+    }
+    // Confirm both UC identifiers on the very cookie passed to the source RPC.
+    // A tab loaded before account isolation cannot submit an ownerless retry.
+    try {
+      if (!await matchesReader(context.request, cookieHeader)) return json({ error: "reader changed" }, 409);
+      const session = await readUC(cookieHeader, "session");
+      if (!session?.authenticated || !session.user?.slug || session.user.slug !== body.expectedOwner) {
+        return json({ error: "reader changed" }, 409);
+      }
+    } catch {
+      return json({ error: "reader unavailable" }, 503);
     }
     const receipt = await context.env.GROWTH_EVIDENCE.recordCompletion(
       cookieHeader,

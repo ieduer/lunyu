@@ -12,7 +12,8 @@ const appSource = readFileSync(resolve(root, 'assets/js/app.js'), 'utf8');
 const evidenceSource = readFileSync(resolve(root, 'assets/js/learning-evidence.js'), 'utf8');
 const dialogues = JSON.parse(readFileSync(resolve(root, 'data/dialogues.json'), 'utf8'));
 const manifest = JSON.parse(readFileSync(resolve(root, 'data/learning-manifest.json'), 'utf8'));
-const storageKey = 'lunyu_learning_completed_v1';
+const scope = 'a'.repeat(64);
+const storageKey = 'lunyu_learning_completed_v2:' + scope;
 
 class Element {
     constructor() {
@@ -61,10 +62,8 @@ function fixture({ saved = [], items = [], authenticated = true, storageReadFail
                 syncProgress: noMutation,
                 recordEvent: noMutation,
                 api: async path => {
-                    calls.api++;
-                    calls.paths.push(path);
-                    if (apiFails) throw new Error('fixture API unavailable');
-                    return { items };
+                    assert.equal(path, '/api/learning-operations?context=1');
+                    return authenticated ? { scope, schemaVersion: 'bdfz-learning-operation-v1' } : null;
                 },
             },
         },
@@ -79,13 +78,22 @@ function fixture({ saved = [], items = [], authenticated = true, storageReadFail
             },
         },
         console: { log() {}, warn() {}, error() {}, debug() {} },
-        fetch: () => { calls.network++; throw new Error('network forbidden'); },
+        fetch: async (path, options) => {
+            if (path !== '/api/learning/progress' || options.method || options.headers['X-KZ-Scope'] !== scope) {
+                calls.network++;
+                throw new Error('unexpected request');
+            }
+            calls.api++;
+            calls.paths.push(path);
+            if (apiFails) throw new Error('fixture API unavailable');
+            return Response.json({ items });
+        },
         dialogues, manifest, menu,
     });
     vm.runInContext(evidenceSource, context);
     vm.runInContext(appSource, context);
     const run = code => vm.runInContext(code, context);
-    run('allChapters = dialogues; learningManifest = manifest; chapterMenuEl = menu; groupChapters(); renderChapterMenu();');
+    run('reader = { scope: "a".repeat(64) }; allChapters = dialogues; learningManifest = manifest; chapterMenuEl = menu; groupChapters(); renderChapterMenu();');
     return {
         context, storage, calls, run,
         hydrate: () => run('hydrateReadProgressFromIdentity()'),
@@ -128,7 +136,7 @@ test('late and reopened book20 menus restore authenticated chapter540 without a 
     assert.equal(f.links().length, 0);
     await f.hydrate();
     assert.deepEqual(f.readIds(), ['540']);
-    assert.deepEqual(f.calls.paths, ['/api/progress?site=kz']);
+    assert.deepEqual(f.calls.paths, ['/api/learning/progress']);
     const check = () => assert.equal(f.links().find(link => link.dataset.chapterId === '540').classList.contains('read'), true);
     f.open(20); check();
     f.open(20);
@@ -198,7 +206,7 @@ test('restoring a verified alias receipt keeps only the legacy ID and never subm
     f.open(10);
     const read = f.links().filter(link => link.classList.contains('read'));
     assert.deepEqual(read.map(link => link.dataset.chapterId), ['265']);
-    assert.deepEqual(f.calls.paths, ['/api/progress?site=kz']);
+    assert.deepEqual(f.calls.paths, ['/api/learning/progress']);
     assert.equal(f.calls.api, 1);
     f.readOnly();
 });
@@ -270,10 +278,37 @@ test('anonymous, empty and failed progress reads preserve local history without 
     for (const options of [{ authenticated: false }, { items: [] }, { apiFails: true }]) {
         const f = fixture({ saved: ['268'], ...options });
         await f.hydrate();
-        assert.deepEqual(f.readIds(), ['268']);
+        const visible = options.authenticated !== false;
+        assert.deepEqual(f.readIds(), visible ? ['268'] : []);
+        assert.equal(f.storage.get(storageKey), '["268"]');
         f.open(10);
-        assert.equal(f.links().find(link => link.dataset.chapterId === '265').classList.contains('read'), true);
+        assert.equal(f.links().find(link => link.dataset.chapterId === '265').classList.contains('read'), visible);
         if (options.authenticated === false) assert.equal(f.calls.api, 0);
         f.readOnly();
     }
+});
+
+test('unowned history stays byte-for-byte intact and a late progress reply cannot enter the next reader', async () => {
+    const f = fixture({ saved: ['7'] });
+    const legacy = 'lunyu_learning_completed_v1';
+    f.storage.set(legacy, '[ 268 ]');
+    let unblock;
+    const delayed = new Promise(resolve => { unblock = resolve; });
+    let started;
+    const arrived = new Promise(resolve => { started = resolve; });
+    f.context.fetch = async () => { started(); return delayed; };
+    const earlier = f.hydrate();
+    await arrived;
+    f.context.window.BdfzIdentity.api = async () => ({ scope: 'b'.repeat(64), schemaVersion: 'bdfz-learning-operation-v1' });
+    f.context.fetch = async () => Response.json({ items: [serverRow(265)] });
+    await f.hydrate();
+    unblock(Response.json({ items: [serverRow(540)] }));
+    await earlier;
+    assert.deepEqual(f.readIds(), ['265']);
+    assert.equal(f.storage.get(storageKey), '["7"]');
+    assert.equal(f.storage.get(legacy), '[ 268 ]');
+    f.run('forgetReader()');
+    assert.deepEqual(f.readIds(), []);
+    assert.equal(f.context.document.title, 'AI論語');
+    f.readOnly();
 });

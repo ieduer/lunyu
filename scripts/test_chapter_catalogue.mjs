@@ -21,7 +21,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const bookNames = ['學而', '為政', '八佾', '里仁', '公冶長', '雍也', '述而', '泰伯', '子罕', '鄉黨', '先進', '顏淵', '子路', '憲問', '衛靈公', '季氏', '陽貨', '微子', '子張', '堯曰'];
 const bookCounts = [16, 24, 26, 26, 28, 30, 38, 21, 31, 27, 26, 24, 30, 44, 42, 14, 26, 11, 25, 3];
 const aliases = new Map([[268, 265], [269, 266], [270, 267], ...Array.from({ length: 26 }, (_, i) => [297 + i, 271 + i])]);
-const progressKey = 'lunyu_learning_completed_v1', bookmarkKey = 'lunyu_bookmarks';
+const progressKey = 'lunyu_learning_completed_v2:' + 'a'.repeat(64), bookmarkKey = 'lunyu_bookmarks';
 
 class Element {
     constructor() {
@@ -79,7 +79,7 @@ function fixture({ rows = dialogues, receipt = manifest, saved = [], bookmarks =
     vm.runInContext(appSource, context);
     const run = code => vm.runInContext(code, context);
     run('chapterMenuEl = menu; messagesEl = messages; btnYangEl = yangButton; addMessage = capture;');
-    if (initialize) run('allChapters = rows; learningManifest = receipt; groupChapters(); renderChapterMenu();');
+    if (initialize) run('reader = { scope: "a".repeat(64) }; allChapters = rows; learningManifest = receipt; groupChapters(); renderChapterMenu();');
     return { context, run, storage, calls, menu, yangButton,
         openAll: () => {
             for (let major = 1; major <= 20; major++) {

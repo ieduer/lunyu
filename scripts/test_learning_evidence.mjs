@@ -69,9 +69,15 @@ const sourceCalls = [];
 const authenticated = await evidence.syncChapterCompletion({
   identity: {
     getSession: async () => ({ authenticated: true, user: { slug: 'verified-user' } }),
-    syncProgress: async (body) => authenticatedCalls.push(['progress', body]),
-    recordEvent: async (body) => authenticatedCalls.push(['event', body]),
+    api: async (path, init) => {
+      if (!init) return { scope: 'a'.repeat(64), schemaVersion: 'bdfz-learning-operation-v1' };
+      assert.equal(init.method, 'PUT');
+      assert.equal(init.body.expectedOwner, 'verified-user');
+      authenticatedCalls.push([path, init.body]);
+    },
   },
+  scope: 'a'.repeat(64),
+  isCurrent: () => true,
   manifest,
   chapter: dialogues[0],
   eventId: 'authenticated',
@@ -91,16 +97,22 @@ const authenticated = await evidence.syncChapterCompletion({
 assert.equal(authenticated.status, 'synced');
 assert.deepEqual(sourceCalls, [[manifest.manifestVersion, dialogues[0].id, 'authenticated']]);
 assert.equal(authenticatedCalls.length, 2);
-assert.equal(authenticatedCalls[0][0], 'progress');
-assert.equal(authenticatedCalls[1][0], 'event');
+assert.equal(authenticatedCalls[0][0], '/api/progress');
+assert.equal(authenticatedCalls[1][0], '/api/data-records');
 
 const failClosedCalls = [];
 await assert.rejects(() => evidence.syncChapterCompletion({
   identity: {
     getSession: async () => ({ authenticated: true, user: { slug: 'verified-user' } }),
-    syncProgress: async () => failClosedCalls.push('progress'),
-    recordEvent: async () => failClosedCalls.push('event'),
+    api: async (path, init) => {
+      if (!init) return { scope: 'a'.repeat(64), schemaVersion: 'bdfz-learning-operation-v1' };
+      assert.equal(init.method, 'PUT');
+      assert.equal(init.body.expectedOwner, 'verified-user');
+      failClosedCalls.push([path, init.body]);
+    },
   },
+  scope: 'a'.repeat(64),
+  isCurrent: () => true,
   manifest,
   chapter: dialogues[0],
   eventId: 'source-failure',

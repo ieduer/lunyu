@@ -7,6 +7,16 @@ import { onRequestGet } from "../functions/api/learning/health.js";
 
 const manifest = JSON.parse(readFileSync(new URL("../data/learning-manifest.json", import.meta.url)));
 const item = manifest.items[0];
+const scope = 'a'.repeat(64);
+const readerContext = { schemaVersion: 'bdfz-learning-operation-v1', scope };
+const session = { authenticated: true, user: { slug: 'fixture' } };
+globalThis.fetch = async (url, init) => {
+  assert.equal(init.redirect, 'manual');
+  assert.equal(init.headers.Cookie, 'bdfz_uc_session=redacted-test-value');
+  if (url === 'https://my.bdfz.net/api/session') return Response.json(session);
+  assert.equal(url, 'https://my.bdfz.net/api/learning-operations?context=1');
+  return Response.json(readerContext);
+};
 const calls = [];
 const healthCalls = [];
 const manifestDigest = `sha256:${manifest.resourceKeySha256}`;
@@ -53,12 +63,12 @@ const request = new Request("https://kz.bdfz.net/api/learning/complete", {
   headers: {
     "content-type": "application/json",
     Origin: "https://kz.bdfz.net",
-    Cookie: "bdfz_uc_session=redacted-test-value",
+    Cookie: "bdfz_uc_session=redacted-test-value", "X-KZ-Scope": scope,
   },
   body: JSON.stringify({
     resourceKey: item.resourceKey,
     manifestVersion: manifest.manifestVersion,
-    eventNonce: "kz-test-event-00000001",
+    eventNonce: "kz-test-event-00000001", expectedOwner: "fixture",
     completionKind: "annotation_revealed",
   }),
 });
@@ -80,7 +90,7 @@ const unknown = await onRequestPost({
     headers: {
       "content-type": "application/json",
       Origin: "https://kz.bdfz.net",
-      Cookie: "bdfz_uc_session=redacted-test-value",
+      Cookie: "bdfz_uc_session=redacted-test-value", "X-KZ-Scope": scope,
     },
     body: JSON.stringify({
       resourceKey: "chapter-99999",
@@ -116,7 +126,7 @@ const selfReportedScore = await onRequestPost({
     headers: {
       "content-type": "application/json",
       Origin: "https://kz.bdfz.net",
-      Cookie: "bdfz_uc_session=redacted-test-value",
+      Cookie: "bdfz_uc_session=redacted-test-value", "X-KZ-Scope": scope,
     },
     body: JSON.stringify({
       resourceKey: item.resourceKey,
@@ -137,7 +147,7 @@ const crossOrigin = await onRequestPost({
     headers: {
       "content-type": "application/json",
       Origin: "https://example.invalid",
-      Cookie: "bdfz_uc_session=redacted-test-value",
+      Cookie: "bdfz_uc_session=redacted-test-value", "X-KZ-Scope": scope,
     },
     body: JSON.stringify({
       resourceKey: item.resourceKey,
