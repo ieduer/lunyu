@@ -149,11 +149,13 @@ async function confirmSignout(id) {
 // A missing answer leaves the hold in place until UC confirms guest status.
 async function snapshotSignout(id) {
     try {
-        await fetch('/api/learning/progress?binding=1', {
+        const response = await fetch('/api/learning/progress?binding=1', {
             headers: { 'X-KZ-Intent': 'signout', 'X-KZ-Nonce': id },
             cache: 'no-store', redirect: 'error', keepalive: true,
             signal: AbortSignal.timeout(4000),
         });
+        // Consume the small response even when the widget has already signed out.
+        await response.json();
     } catch { /* No prior session may stand in for this one. */ }
 }
 
