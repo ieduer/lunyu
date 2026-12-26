@@ -97,7 +97,9 @@ const SIGNOUT_KEY = 'kz-reading-signout';
 const SIGNOUT_COOKIE = '__Host-kz-reading-signout';
 let signoutHold = '';
 let signoutChannel;
-let lastReadingSession = '';
+// Never borrow a label from an earlier account, a prior chapter read or a failed GET.
+let signingOut = false;
+let outgoingSession = '';
 
 function signoutPending() {
     if (signoutHold) return signoutHold;
@@ -130,7 +132,43 @@ async function confirmSignout(id) {
     } catch { /* A verified, different session can also release the hold on return. */ }
 }
 
+// The UC widget signals invalidation before its POST. Take a separate
+// same-cookie snapshot at the user's click, before dispatching that POST.
+// Never wait for chapter history. Even an unavailable probe must let UC log out.
+function bindLogoutButton(panel) {
+    if (!panel) return;
+    let forwarding = false;
+    panel.addEventListener('click', async event => {
+        const button = event.target.closest?.('[data-auth-action="logout"]');
+        if (!button || forwarding) return;
+        event.stopImmediatePropagation();
+        event.preventDefault();
+        if (signingOut) return;
+        signingOut = true;
+        forgetReader();
+        outgoingSession = '';
+        try {
+            const response = await fetch('/api/learning/progress?binding=1', {
+                headers: { 'X-KZ-Intent': 'signout' }, cache: 'no-store', redirect: 'error',
+                signal: AbortSignal.timeout(4000),
+            });
+            const proof = response.ok ? await response.json() : null;
+            if (/^[a-f0-9]{64}$/.test(proof?.session)) outgoingSession = proof.session;
+        } catch { /* UC must still receive the user's logout. */ }
+        try {
+            forwarding = true;
+            // The SDK can rerender while the snapshot is pending.
+            (panel.querySelector('[data-auth-action="logout"]') || button).click();
+        } finally {
+            forwarding = false;
+            signingOut = false;
+            outgoingSession = '';
+        }
+    }, true);
+}
+
 function bindReadingSignout() {
+    bindLogoutButton(getIdentity()?.ensureWidget?.()?.panel);
     try {
         signoutChannel = new BroadcastChannel(SIGNOUT_KEY);
         signoutChannel.onmessage = ({ data }) => {
@@ -146,7 +184,7 @@ function bindReadingSignout() {
     window.addEventListener('bdfz:session-invalidated', () => {
         // Persist only the comparison label and a unique notification ID.
         // A host-only session cookie also survives reload when setItem is denied.
-        const id = (lastReadingSession || 'unknown') + '.' + createOpaqueEventId(null);
+        const id = (outgoingSession || 'unconfirmed') + '.' + createOpaqueEventId(null);
         holdReading(id);
         try { document.cookie = SIGNOUT_COOKIE + '=' + id + '; Path=/; Secure; SameSite=Strict'; } catch {}
         try { localStorage.setItem(SIGNOUT_KEY, id); } catch {}
@@ -1126,7 +1164,7 @@ async function hydrateReadProgressFromIdentity() {
     const revision = readerRevision;
     const identity = getIdentity();
     const evidence = window.KzLearningEvidence;
-    if (!identity?.api || !evidence?.readerScope || document.hidden) return;
+    if (signingOut || !identity?.api || !evidence?.readerScope || document.hidden) return;
     let payload;
     identifyingReader = (async () => {
         const scope = await evidence.readerScope(identity);
@@ -1154,7 +1192,6 @@ async function hydrateReadProgressFromIdentity() {
             releaseReading(pending);
             if (signoutPending()) return null;
         }
-        lastReadingSession = label || lastReadingSession;
         reader = { scope };
         updateProgressDisplay();
         updateChapterMenuReadStatus();

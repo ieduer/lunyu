@@ -250,6 +250,11 @@ assert.equal(readerCalls, 1);
 const nextReader = await (await load("d".repeat(64), 3, firstReader.session)).json();
 assert.notEqual(firstReader.session, nextReader.session);
 assert.equal(nextReader.items.length, 1);
+const binding = await readProgress({ request: new Request("https://kz.bdfz.net/api/learning/progress?binding=1", {
+  headers: { Cookie: "bdfz_uc_session=" + Buffer.from(JSON.stringify({v: 2, sid: family})).toString("base64url") + ".fixture", "X-KZ-Intent": "signout" },
+}) });
+assert.deepEqual(await binding.json(), { items: [], session: firstReader.session });
+assert.equal(readerCalls, 2);
 authenticated = false;
 assert.equal((await load("e".repeat(64), 4, firstReader.session)).status, 409);
 assert.equal(readerCalls, 2);

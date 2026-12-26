@@ -23,6 +23,15 @@ export async function onRequest({ request }) {
   const cookie = sessionCookie(request);
   if (!cookie) return result(401);
   try {
+    // For logout only: authenticate the current cookie independently of any
+    // in-flight or failed history request. No progress rows are read here.
+    if (new URL(request.url).search === "?binding=1") {
+      if (request.headers.get("X-KZ-Intent") !== "signout") return result(403);
+      const context = await readUC(cookie, "learning-operations?context=1");
+      if (context?.schemaVersion !== "bdfz-learning-operation-v1"
+          || !/^[a-f0-9]{64}$/.test(context.scope)) return result(401);
+      return result(200, [], await sessionLabel(cookie));
+    }
     if (!await matchesReader(request, cookie)) return result(409);
     const session = await sessionLabel(cookie);
     const prior = request.headers.get("X-KZ-Signout");
