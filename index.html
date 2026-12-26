@@ -86,22 +86,11 @@
     <p>©Suen <a href="https://bdfz.net/posts/lunyu" target="_blank" rel="noopener noreferrer">About</a></p>
   </footer>
 
-  <script>
-    // The SDK cannot safely assign pre-ownership queues. Leave their bytes in place.
-    function checkReadingQueues() {
-      try {
-        const queues = ['bdfz-progress-queue:kz', 'bdfz-record-queue:kz'];
-        if (queues.every(key => JSON.parse(localStorage.getItem(key) || '[]').every(row => row?.expectedOwner))) return;
-      } catch {}
-      (window.__BDFZ_WIDGET_CONFIG__ ||= {}).autoQueueFlush = false;
-    }
-    checkReadingQueues();
-    window.addEventListener('storage', checkReadingQueues);
-  </script>
-  <script src="https://my.bdfz.net/site-auth.js" data-site-key="kz" data-auto-pageview="false"></script>
+  <!-- Both ownerless and previously tagged legacy queues stay untouched on reopen and reconnect. -->
+  <script src="https://my.bdfz.net/site-auth.js" data-site-key="kz" data-auto-pageview="false" data-auto-queue-flush="false"></script>
   <script src="assets/js/learning-evidence.js?v=20261226-reader"></script>
   <script src="assets/js/learning-records.js?v=20260925-capture-recovery"></script>
-  <script src="assets/js/app.js?v=20261226-reader"></script>
+  <script src="assets/js/app.js?v=20261226-reader-2"></script>
 </body>
 
 </html>

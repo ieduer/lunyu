@@ -91,6 +91,63 @@ function createOpaqueEventId(chapter) {
         || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+// UC invalidates before its logout POST. A focus, reload or late read in
+// another tab must not rediscover that still-valid cookie during revocation.
+const SIGNOUT_KEY = 'kz-reading-signout';
+let signoutHold = '';
+let signoutChannel;
+
+function signoutPending() {
+    try { return localStorage.getItem(SIGNOUT_KEY) || signoutHold; } catch { return signoutHold; }
+}
+
+function holdReading(id) {
+    signoutHold = id;
+    forgetReader();
+}
+
+async function confirmSignout(id) {
+    try {
+        const session = await getIdentity().getSession();
+        if (session?.authenticated !== false || signoutPending() !== id) return;
+        try { localStorage.removeItem(SIGNOUT_KEY); } catch {}
+        signoutHold = '';
+        forgetReader();
+        signoutChannel?.postMessage({ cleared: id });
+    } catch { /* An unconfirmed logout remains hidden. */ }
+}
+
+function bindReadingSignout() {
+    try {
+        signoutChannel = new BroadcastChannel(SIGNOUT_KEY);
+        signoutChannel.onmessage = ({ data }) => {
+            if (data?.pending) holdReading(data.pending);
+            if (data?.cleared && signoutHold === data.cleared) holdReading('');
+        };
+    } catch {}
+    window.addEventListener('storage', event => {
+        if (event.key !== SIGNOUT_KEY) return;
+        if (event.newValue) holdReading(event.newValue);
+        else if (signoutHold === event.oldValue) holdReading('');
+    });
+    window.addEventListener('bdfz:session-invalidated', () => {
+        const id = createOpaqueEventId(null);
+        holdReading(id);
+        try { localStorage.setItem(SIGNOUT_KEY, id); } catch {}
+        signoutChannel?.postMessage({ pending: id });
+        // The widget rerenders as guest after the POST. Confirm with UC before
+        // releasing the hold, even if the widget appeared to log out on error.
+        const panel = getIdentity()?.ensureWidget?.()?.panel;
+        if (!panel) return;
+        const observer = new MutationObserver(() => {
+            if (!panel.querySelector('.bdfz-guest')) return;
+            observer.disconnect();
+            void confirmSignout(id);
+        });
+        observer.observe(panel, { childList: true, subtree: true });
+    });
+}
+
 function pendingCompletion(chapter, ticket = reader) {
     const key = `lunyu_pending_completion_v2:${ticket.scope}:${learningManifest.manifestVersion}:${chapter.id}`;
     let pending = pendingCompletionAttempts.get(key);
@@ -111,7 +168,7 @@ async function syncCompletedChapter(chapter) {
     const revision = readerRevision;
     const ticket = reader || await identifyingReader;
     const skipped = { status: 'skipped', reason: 'reader-changed' };
-    const isCurrent = () => ticket && reader === ticket && readerRevision === revision;
+    const isCurrent = () => ticket && reader === ticket && readerRevision === revision && !signoutPending();
     if (!isCurrent()) return skipped;
     const scope = await window.KzLearningEvidence.readerScope(getIdentity());
     if (!isCurrent()) return skipped;
@@ -352,16 +409,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const refresh = () => {
         if (learningManifest && !document.hidden) void hydrateReadProgressFromIdentity();
     };
-    // Notify other open KZ tabs before the shared widget starts logout. No identity leaves the tab.
-    let signout;
-    try {
-        signout = new BroadcastChannel('kz-reading-signout');
-        signout.onmessage = forgetReader;
-    } catch {}
-    window.addEventListener('bdfz:session-invalidated', () => {
-        forgetReader();
-        signout?.postMessage('clear');
-    });
+    bindReadingSignout();
     window.addEventListener('pagehide', forgetReader);
     window.addEventListener('pageshow', event => { if (event.persisted) refresh(); });
     window.addEventListener('focus', refresh);
@@ -1058,13 +1106,15 @@ function getInProgressChapters() {
 // Never adopt unowned v1 history or retries. The UC scope is opaque and stable across logins.
 async function hydrateReadProgressFromIdentity() {
     forgetReader();
+    const pending = signoutPending();
+    if (pending) return confirmSignout(pending);
     const revision = readerRevision;
     const identity = getIdentity();
     const evidence = window.KzLearningEvidence;
     if (!identity?.api || !evidence?.readerScope || document.hidden) return;
     identifyingReader = (async () => {
         const scope = await evidence.readerScope(identity);
-        if (!scope || revision !== readerRevision) return null;
+        if (!scope || revision !== readerRevision || signoutPending()) return null;
         reader = { scope };
         updateProgressDisplay();
         updateChapterMenuReadStatus();
@@ -1084,7 +1134,7 @@ async function hydrateReadProgressFromIdentity() {
         if (reader !== ticket) return;
         const scope = await evidence.readerScope(identity);
         if (reader !== ticket) return;
-        if (scope !== ticket.scope) return forgetReader();
+        if (scope !== ticket.scope || signoutPending()) return forgetReader();
         const items = Array.isArray(payload?.items) ? payload.items : [];
         if (!items.length) return;
 

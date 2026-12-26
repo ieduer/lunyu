@@ -21,6 +21,7 @@ assert.match(revealAction, /\.then\(\(result\) =>/);
 assert.match(revealAction, /markAsRead\(revealedChapter\.id\)/);
 assert.match(html, /data-site-key="kz"/);
 assert.match(html, /data-auto-pageview="false"/);
+assert.match(html, /site-auth\.js"[^>]+data-auto-queue-flush="false"/);
 assert.match(html, /assets\/js\/learning-evidence\.js/);
 assert.equal(app.includes('lunyu_read_progress'), false, 'legacy navigation-derived local progress must not be promoted');
 assert.match(app, /async function trackDialogue[\s\S]*?const identity = await getAuthenticatedIdentity\(\)/);

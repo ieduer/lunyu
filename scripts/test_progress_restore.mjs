@@ -312,3 +312,25 @@ test('unowned history stays byte-for-byte intact and a late progress reply canno
     assert.equal(f.context.document.title, 'AI論語');
     f.readOnly();
 });
+
+test('a refocus while UC is still revoking cannot restore cached progress, including with a late reply', async () => {
+    const f = fixture({ saved: ['7'], items: [serverRow()] });
+    let release, started;
+    const arrived = new Promise(resolve => { started = resolve; });
+    const delayed = new Promise(resolve => { release = resolve; });
+    f.context.fetch = async () => { started(); return delayed; };
+    const first = f.hydrate();
+    await arrived;
+    assert.deepEqual(f.readIds(), ['7']);
+    f.run("holdReading('pending-logout')");
+    await f.hydrate();
+    release(Response.json({ items: [serverRow()] }));
+    await first;
+    assert.deepEqual(f.readIds(), []);
+    assert.equal(f.run('signoutPending()'), 'pending-logout');
+    f.context.window.BdfzIdentity.getSession = async () => ({ authenticated: false });
+    await f.hydrate();
+    assert.equal(f.run('signoutPending()'), '');
+    assert.deepEqual(f.readIds(), []);
+    f.readOnly();
+});
