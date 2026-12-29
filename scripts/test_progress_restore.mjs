@@ -31,7 +31,11 @@ class Element {
         this.classes.clear();
         String(value).split(/\s+/).filter(Boolean).forEach(name => this.classes.add(name));
     }
-    appendChild(child) { this.children.push(child); }
+    attributes = new Map();
+    setAttribute(name, value) { this.attributes.set(name, String(value)); }
+    getAttribute(name) { return this.attributes.get(name) ?? null; }
+    appendChild(child) { child.parentElement = this; this.children.push(child); }
+    remove() { this.parentElement?.removeChild(this); this.parentElement = null; }
     removeChild(child) { this.children = this.children.filter(value => value !== child); }
     contains(child) { return this.children.includes(child); }
     querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
@@ -361,5 +365,21 @@ test('a missing or stale snapshot holds even the local cache until guest or a ve
     await f.hydrate();
     assert.deepEqual(f.readIds(), ['7']);
     assert.equal(f.run('signoutPending()'), '');
+    f.readOnly();
+});
+
+
+test('chapter buttons reflect the active menu when opening, switching or closing', () => {
+    const f = fixture();
+    const expanded = n => f.run(`menu.children[${n - 1}].querySelector('.major-chapter-btn').getAttribute('aria-expanded')`);
+    assert.equal(expanded(1), 'false');
+    f.open(1);
+    assert.equal(expanded(1), 'true');
+    f.open(2);
+    assert.equal(expanded(1), 'false');
+    assert.equal(expanded(2), 'true');
+    f.open(2);
+    assert.equal(expanded(2), 'false');
+    assert.equal(f.links().length, 0);
     f.readOnly();
 });

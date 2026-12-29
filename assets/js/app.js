@@ -491,6 +491,18 @@ function initializeDOMElements() {
 
 function bindEventListeners() {
     if (toggleMenuBtnEl) toggleMenuBtnEl.addEventListener("click", toggleMenu);
+    chapterMenuEl?.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        if (activeSubMenu) {
+            const button = activeSubMenu.button;
+            collapseSubMenu();
+            button.focus();
+        } else {
+            toggleMenu();
+            toggleMenuBtnEl?.focus();
+        }
+    });
     if (toggleDarkBtnEl) toggleDarkBtnEl.addEventListener("click", toggleDarkMode);
     if (userInputEl) {
         userInputEl.addEventListener('input', event => {
@@ -646,19 +658,28 @@ function renderChapterMenu() {
         const btn = document.createElement("button");
         btn.textContent = chapterData.name ? `${chapterData.name} (第 ${major} 章)` : `第 ${major} 章`;
         btn.classList.add('ghibli-button', 'major-chapter-btn'); btn.dataset.major = major;
+        btn.setAttribute('aria-expanded', 'false');
         btn.onclick = (e) => { e.preventDefault(); toggleSubChapterMenu(major, container, btn); };
         container.appendChild(btn); chapterMenuEl.appendChild(container);
     });
 }
 
+function collapseSubMenu() {
+    if (!activeSubMenu) return;
+    activeSubMenu.element.remove();
+    activeSubMenu.button.classList.remove('active');
+    activeSubMenu.button.setAttribute('aria-expanded', 'false');
+    activeSubMenu = null;
+}
+
 function toggleSubChapterMenu(major, container, button) {
-    if (activeSubMenu && activeSubMenu.container !== container) {
-        if (activeSubMenu.container.contains(activeSubMenu.element)) { activeSubMenu.container.removeChild(activeSubMenu.element); }
-        activeSubMenu.button.classList.remove('active'); activeSubMenu = null;
-    }
-    const existingSubMenu = container.querySelector('.sub-menu-container');
-    if (existingSubMenu) { container.removeChild(existingSubMenu); button.classList.remove('active'); activeSubMenu = null; }
-    else { renderSubChapterMenu(major, container); button.classList.add('active'); }
+    const wasOpen = activeSubMenu?.button === button;
+    collapseSubMenu();
+    if (wasOpen) return;
+    renderSubChapterMenu(major, container);
+    if (!activeSubMenu) return;
+    button.classList.add('active');
+    button.setAttribute('aria-expanded', 'true');
 }
 
 function renderSubChapterMenu(major, container) {
@@ -671,7 +692,10 @@ function renderSubChapterMenu(major, container) {
         a.dataset.chapterId = String(item.id);
         a.onclick = (e) => {
             e.preventDefault(); displayChapter(item.id);
-            if (window.innerWidth <= 768 && chapterMenuEl && chapterMenuEl.style.display !== 'none') { toggleMenu(); }
+            if (window.innerWidth <= 768 && chapterMenuEl && chapterMenuEl.style.display !== 'none') {
+                toggleMenu();
+                toggleMenuBtnEl?.focus({ preventScroll: true });
+            }
         };
         subMenuContainer.appendChild(a);
     });
@@ -709,10 +733,10 @@ function displayChapter(id) {
 }
 
 // 重置對話狀態
-function resetInteractionState() {
+function resetInteractionState({ keepSource = false } = {}) {
     conversationHistory = []; currentInteractionType = null; isWaitingForAI = false; resetConversationSession();
     removeLoadingMessage();
-    if (messagesEl) messagesEl.innerHTML = ""; // Always clear messages
+    if (messagesEl && !keepSource) messagesEl.innerHTML = "";
     if (userInputAreaEl) userInputAreaEl.style.display = "none";
     if (userInputEl) userInputEl.value = "";
     if (btnYangEl) btnYangEl.textContent = "楊伯峻「論語譯註」";
@@ -762,7 +786,7 @@ function addMessage(messageText, sender = "system", isError = false, recordOptio
     if (!messagesEl) return;
     const messageContainer = document.createElement("div");
     messageContainer.classList.add("message-container", sender);
-    if (isError) messageContainer.style.color = 'red'; // Simple error indication
+    if (isError) messageContainer.classList.add('message-error');
 
     if (sender === 'loading') {
         messageContainer.classList.add('loading-message');
@@ -992,13 +1016,9 @@ function handleYangAnnotationClick() {
             if (userInputAreaEl) userInputAreaEl.style.display = "flex";
             if (userInputEl) userInputEl.focus();
         } else {
+            // Keep the chapter and its locally displayed translation on screen.
+            resetInteractionState({ keepSource: true });
             addMessage(aiAnswer, 'system', true);
-            resetInteractionState(); // Reset on initial error
-            // Re-add chapter text if reset happened
-            if (currentAnalect) {
-                const chapterMessage = addMessage(`**${currentAnalect.title}**\n\n${currentAnalect.text}`, 'system');
-                if (chapterMessage) chapterMessage.classList.add('chapter-display');
-            }
         }
     });
 }
@@ -1044,13 +1064,7 @@ function toggleMenu() {
     // 更新 aria-expanded 屬性
     toggleMenuBtnEl.setAttribute('aria-expanded', isHidden ? 'true' : 'false');
     // Close any open sub-menu when hiding the main menu
-    if (!isHidden && activeSubMenu) {
-        if (activeSubMenu.container.contains(activeSubMenu.element)) {
-            activeSubMenu.container.removeChild(activeSubMenu.element);
-        }
-        activeSubMenu.button.classList.remove('active');
-        activeSubMenu = null;
-    }
+    if (!isHidden) collapseSubMenu();
 }
 
 // Toggle Dark Mode

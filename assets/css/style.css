@@ -535,6 +535,16 @@ footer a:hover {
   color: var(--ghibli-text);
 }
 
+/* Errors remain readable against the system bubble in both themes. */
+.message-container.system.message-error {
+  color: #85211d;
+  font-style: normal;
+}
+
+body.dark-mode .message-container.system.message-error {
+  color: #ffb7ae;
+}
+
 /* System & Initial Message (Unchanged) */
 .message-container.system,
 .message-container.initial {

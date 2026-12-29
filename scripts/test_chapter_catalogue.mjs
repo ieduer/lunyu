@@ -40,7 +40,11 @@ class Element {
         this.classes.clear();
         String(value).split(/\s+/).filter(Boolean).forEach(name => this.classes.add(name));
     }
-    appendChild(child) { this.children.push(child); }
+    attributes = new Map();
+    setAttribute(name, value) { this.attributes.set(name, String(value)); }
+    getAttribute(name) { return this.attributes.get(name) ?? null; }
+    appendChild(child) { child.parentElement = this; this.children.push(child); }
+    remove() { this.parentElement?.removeChild(this); this.parentElement = null; }
     removeChild(child) { this.children = this.children.filter(value => value !== child); }
     contains(child) { return this.children.includes(child); }
     querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
